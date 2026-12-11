@@ -1,0 +1,122 @@
+name: Android APK Build
+
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - "apps/usque_gui/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "APK build type"
+        type: choice
+        options:
+          - debug
+          - release
+        default: debug
+      target_abi:
+        description: "Target ABI (or all)"
+        type: choice
+        options:
+          - all
+          - arm64-v8a
+          - armeabi-v7a
+          - x86_64
+        default: arm64-v8a
+
+concurrency:
+  group: android-apk-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CMAKE_GENERATOR: Ninja
+  FLUTTER_COMMIT: 84fc5cbb223bc12f83d65b647ff8a56caf779ffd
+  FLUTTER_VERSION: 3.44.7
+  RUST_VERSION: 1.97.1
+
+jobs:
+  build-android-apk:
+    name: Build Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Java 17
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Rust & Android targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android
+
+      - name: Install pinned Flutter SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLUTTER_DIR="$RUNNER_TEMP/flutter"
+          git init "$FLUTTER_DIR"
+          git -C "$FLUTTER_DIR" remote add origin https://github.com/flutter/flutter.git
+          git -C "$FLUTTER_DIR" fetch --depth 1 origin "refs/tags/$FLUTTER_VERSION:refs/tags/$FLUTTER_VERSION"
+          git -C "$FLUTTER_DIR" checkout --detach "refs/tags/$FLUTTER_VERSION"
+          test "$(git -C "$FLUTTER_DIR" rev-parse HEAD)" = "$FLUTTER_COMMIT"
+          echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
+          echo "FLUTTER_ROOT=$FLUTTER_DIR" >> "$GITHUB_ENV"
+
+      - name: Flutter pub get
+        working-directory: apps/usque_gui
+        shell: bash
+        run: |
+          flutter --suppress-analytics pub get
+
+      - name: Build Android APK
+        working-directory: apps/usque_gui
+        shell: bash
+        env:
+          BUILD_MODE: ${{ inputs.build_mode || 'debug' }}
+          TARGET_ABI: ${{ inputs.target_abi || 'all' }}
+        run: |
+          set -euo pipefail
+          MODE_FLAG="--debug"
+          if [ "$BUILD_MODE" = "release" ]; then
+            MODE_FLAG="--release"
+          fi
+
+          if [ "$TARGET_ABI" = "all" ]; then
+            flutter --suppress-analytics build apk $MODE_FLAG --no-pub
+          else
+            flutter --suppress-analytics build apk $MODE_FLAG --no-pub --target-platform "android-$TARGET_ABI"
+          fi
+
+      - name: Upload built APKs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: usque-android-apk-${{ inputs.build_mode || 'debug' }}-${{ inputs.target_abi || 'all' }}
+          path: apps/usque_gui/build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
+          retention-days: 14
