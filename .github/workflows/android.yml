@@ -61,8 +61,27 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Android SDK, NDK & CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1"
 
       - name: Install Rust & Android targets
         shell: bash
@@ -87,6 +106,15 @@ jobs:
           test "$(git -C "$FLUTTER_DIR" rev-parse HEAD)" = "$FLUTTER_COMMIT"
           echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
           echo "FLUTTER_ROOT=$FLUTTER_DIR" >> "$GITHUB_ENV"
+
+      - name: Configure local.properties
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat <<EOF > apps/usque_gui/android/local.properties
+          sdk.dir=$ANDROID_SDK_ROOT
+          flutter.sdk=$FLUTTER_ROOT
+          EOF
 
       - name: Flutter pub get
         working-directory: apps/usque_gui
